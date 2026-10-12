@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Grayjay.Cli.Login</AssemblyName>
+    <RootNamespace>Grayjay.Cli.Login</RootNamespace>
+    <Description>
+      Headless-friendly IWindowProvider for Grayjay, backed by Playwright-driven Chromium.
+      Supplies the window that plugin login and captcha flows need.
+    </Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      Browser revision must match what Microsoft.Playwright expects, otherwise Playwright
+      downloads its own copy on first launch. 1.62.0 expects chromium revision 1234, which
+      is the revision already present in this machine's ~/.cache/ms-playwright.
+    -->
+    <PackageReference Include="Microsoft.Playwright" Version="1.62.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\grayjay\Grayjay.ClientServer\Grayjay.ClientServer.csproj" />
+  </ItemGroup>
+
+</Project>

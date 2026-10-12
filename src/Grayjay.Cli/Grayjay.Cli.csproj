@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>grayjay-cli</AssemblyName>
+    <RootNamespace>Grayjay.Cli</RootNamespace>
+    <Description>Headless CLI for Grayjay.</Description>
+    <!--
+      Upstream targets net8.0 and this box ships the .NET 10 runtime; roll forward so the
+      same binary works on a machine with either runtime line installed.
+    -->
+    <RollForward>LatestMajor</RollForward>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      ClearScript's managed package (referenced by Grayjay.Engine) ships no native V8
+      engine; upstream only pulls the native libraries in its *executable* project
+      (Grayjay.Desktop.CEF.csproj). A headless CLI runs plugin JavaScript, so it needs
+      the same. Without this, installing/running any plugin fails with
+      "Cannot load ClearScript V8 library ... ClearScriptV8.linux-x64.so".
+    -->
+    <PackageReference Include="Microsoft.ClearScript.V8.Native.linux-x64" Version="7.4.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Grayjay.Cli.Client\Grayjay.Cli.Client.csproj" />
+    <ProjectReference Include="..\Grayjay.Cli.Host\Grayjay.Cli.Host.csproj" />
+    <!--
+      Playwright-backed IWindowProvider: supplies the browser window that plugin login and
+      captcha require. It is referenced (rather than discovered at runtime) so a plain
+      `grayjay-cli login <id>` works out of the box.
+    -->
+    <ProjectReference Include="..\Grayjay.Cli.Login\Grayjay.Cli.Login.csproj" />
+  </ItemGroup>
+
+</Project>

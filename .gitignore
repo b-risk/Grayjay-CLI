@@ -1,0 +1,19 @@
+# Build output
+bin/
+obj/
+*.user
+*.suo
+publish/
+
+# Locally fetched upstream Grayjay checkout (see scripts/bootstrap.sh).
+# We reference it, we do not vendor it.
+/grayjay/
+
+# Tooling shims / caches
+.tools/
+.playwright/
+.local-profile/
+*.log
+
+# OS
+.DS_Store

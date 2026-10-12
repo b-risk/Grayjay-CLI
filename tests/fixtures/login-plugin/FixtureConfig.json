@@ -1,0 +1,17 @@
+{
+  "id": "9f1c1b6e-0000-4000-8000-00000000f1ac",
+  "name": "LoginFixture",
+  "description": "Local fixture plugin that exercises grayjay-cli login + cookie persistence without needing third-party credentials.",
+  "version": 1,
+  "author": "grayjay-cli",
+  "authorUrl": "http://localhost:__PORT__/",
+  "sourceUrl": "http://localhost:__PORT__/FixtureConfig.json",
+  "scriptUrl": "./FixtureScript.js",
+  "allowUrls": ["localhost", "127.0.0.1"],
+  "packages": [],
+  "authentication": {
+    "loginUrl": "http://localhost:__PORT__/login.html",
+    "completionUrl": "http://localhost:__PORT__/done.html",
+    "cookiesToFind": ["fixture_session"]
+  }
+}

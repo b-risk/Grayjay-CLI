@@ -1,0 +1,25 @@
+<Solution>
+  <Folder Name="/grayjay/">
+    <Project Path="grayjay/Grayjay.ClientServer/Grayjay.ClientServer.csproj" />
+  </Folder>
+  <Folder Name="/grayjay/FUTO.MDNS/">
+    <Project Path="grayjay/FUTO.MDNS/FUTO.MDNS/FUTO.MDNS.csproj" />
+  </Folder>
+  <Folder Name="/grayjay/Grayjay.Engine/">
+    <Project Path="grayjay/Grayjay.Engine/Grayjay.Engine/Grayjay.Engine.csproj" />
+  </Folder>
+  <Folder Name="/grayjay/JustCef/" />
+  <Folder Name="/grayjay/JustCef/cs/">
+    <Project Path="grayjay/JustCef/cs/JustCef.csproj" />
+  </Folder>
+  <Folder Name="/grayjay/SyncServer/">
+    <Project Path="grayjay/SyncServer/SyncClient/SyncClient.csproj" />
+    <Project Path="grayjay/SyncServer/SyncShared/SyncShared.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Grayjay.Cli.Client/Grayjay.Cli.Client.csproj" />
+    <Project Path="src/Grayjay.Cli.Host/Grayjay.Cli.Host.csproj" />
+    <Project Path="src/Grayjay.Cli.Login/Grayjay.Cli.Login.csproj" />
+    <Project Path="src/Grayjay.Cli/Grayjay.Cli.csproj" />
+  </Folder>
+</Solution>

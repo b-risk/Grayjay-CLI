@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Grayjay.Cli.Host</AssemblyName>
+    <RootNamespace>Grayjay.Cli.Host</RootNamespace>
+    <Description>Headless bootstrap for Grayjay's upstream ClientServer + Engine.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      The ONLY reference into upstream Grayjay. We host their server in-process;
+      we do not copy their code.
+    -->
+    <ProjectReference Include="..\..\grayjay\Grayjay.ClientServer\Grayjay.ClientServer.csproj" />
+  </ItemGroup>
+
+</Project>

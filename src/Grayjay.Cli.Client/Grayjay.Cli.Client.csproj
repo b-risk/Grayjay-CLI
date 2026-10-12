@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Grayjay.Cli.Client</AssemblyName>
+    <RootNamespace>Grayjay.Cli.Client</RootNamespace>
+    <Description>Standalone typed client for the Grayjay HTTP API. No Grayjay assembly dependencies.</Description>
+  </PropertyGroup>
+
+  <!--
+    Deliberately has NO ProjectReference: this project is a plain HTTP client over
+    Grayjay's REST API. It can be reused by scripts, other languages (via the API),
+    or tests without pulling in the engine.
+  -->
+
+</Project>

@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    Repo-wide settings that must reach BOTH this repo's projects (src/) and the pinned
+    upstream checkout (grayjay/). MSBuild only imports the *nearest* Directory.Build.props,
+    so src/ imports this file explicitly and grayjay/ picks it up as its nearest one.
+
+    Keep this file to settings that are safe for upstream projects. Anything specific to
+    this repo's own projects belongs in src/Directory.Build.props.
+
+    JustCefSkipRuntimeDownload: upstream's JustCef project downloads and extracts a ~360 MB
+    native CEF bundle (base url static.grayjay.app/justcef) as part of every build, and then
+    declares all of it as Content that flows into the output of every project referencing it.
+    This CLI is headless and never uses CEF - plugin browser access (PackageBrowser) stays
+    unconfigured - so the bundle is neither downloaded nor shipped. Set
+    -p:JustCefSkipRuntimeDownload=false to build it anyway (e.g. to use Grayjay.Cli with CEF).
+  -->
+  <PropertyGroup>
+    <JustCefSkipRuntimeDownload Condition="'$(JustCefSkipRuntimeDownload)' == ''">true</JustCefSkipRuntimeDownload>
+  </PropertyGroup>
+</Project>
