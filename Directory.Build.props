@@ -10,9 +10,11 @@
     JustCefSkipRuntimeDownload: upstream's JustCef project downloads and extracts a ~360 MB
     native CEF bundle (base url static.grayjay.app/justcef) as part of every build, and then
     declares all of it as Content that flows into the output of every project referencing it.
-    This CLI is headless and never uses CEF - plugin browser access (PackageBrowser) stays
-    unconfigured - so the bundle is neither downloaded nor shipped. Set
-    -p:JustCefSkipRuntimeDownload=false to build it anyway (e.g. to use Grayjay.Cli with CEF).
+    The CLI does start that browser for plugins that need it (see CefRuntime in
+    Grayjay.Cli.Host), but a build without the bundle is still complete for everything else: the
+    host says it has no browser and only browser-backed plugin calls refuse. Fetched on demand
+    rather than on every build because of its size. Set -p:JustCefSkipRuntimeDownload=false to
+    download and ship it, which is what a release build for other people should do.
   -->
   <PropertyGroup>
     <JustCefSkipRuntimeDownload Condition="'$(JustCefSkipRuntimeDownload)' == ''">true</JustCefSkipRuntimeDownload>

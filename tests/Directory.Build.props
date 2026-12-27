@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    Settings for this repo's test projects. Mirrors src/Directory.Build.props (which the
+    nearest-props rule would otherwise not apply here) and imports the repo-wide props first.
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(NETCoreSdkPortableRuntimeIdentifier)' != ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
+    <!--
+      Upstream targets net8.0 and this box ships only the .NET 10 runtime, so test assemblies
+      roll forward the same way the CLI executable does.
+    -->
+    <RollForward>LatestMajor</RollForward>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

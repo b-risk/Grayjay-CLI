@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Grayjay.Cli.Client;
 using Grayjay.Cli.Host;
 using Grayjay.ClientServer.Constants;
@@ -19,6 +20,23 @@ public static class CliApp
     {
         var opt = ParsedOptions.Parse(args);
 
+        // Before the command switch, and so before any command can read Grayjay's settings.
+        // Reading them builds upstream's bootstrap logger, which writes at Verbose regardless of
+        // the setting, and commands that never boot the host (version) would otherwise print its
+        // startup entries on a plain run.
+        GrayjayLogging.InstallConsoleGate(opt.Bool("verbose"));
+
+        // `--help` is a global flag, not a usage error: print to stdout and succeed, exactly
+        // like the `help` command does. Placed after a command (`download --help`) it prints
+        // that command's parameters instead of the whole list.
+        if (opt.Bool("help"))
+        {
+            var asked = opt.Positional.FirstOrDefault();
+            if (asked is null || !PrintCommandUsage(stdout, asked))
+                PrintUsage(stdout);
+            return 0;
+        }
+
         if (opt.Positional.Count == 0)
         {
             PrintUsage(stderr);
@@ -33,6 +51,19 @@ public static class CliApp
             case "help":
             case "-h":
             case "--help":
+                if (rest.Count > 0)
+                {
+                    // A name that is not a command is a typo, not a request for the whole list.
+                    if (!PrintCommandUsage(stdout, rest[0]))
+                    {
+                        stderr.WriteLine($"unknown command: {rest[0]}");
+                        PrintUsage(stderr);
+                        return 1;
+                    }
+
+                    return 0;
+                }
+
                 PrintUsage(stdout);
                 return 0;
             case "version":
@@ -40,9 +71,9 @@ public static class CliApp
             case "doctor":
                 return await DoctorAsync(opt, stdout);
             case "serve":
-                return await ServeAsync(opt, stdout);
+                return await ServeAsync(opt, stdout, stderr);
             case "api":
-                return await ApiAsync(opt, rest, stdout);
+                return await ApiAsync(opt, rest, stdout, stderr);
             default:
                 return await DataCommandAsync(command, rest, opt, stdout, stderr);
         }
@@ -83,9 +114,10 @@ public static class CliApp
         await using var host = await GrayjayHost.StartAsync(new GrayjayHostOptions
         {
             ServerMode = opt.Bool("server"),
-            TokenSecurity = true,
+            TokenSecurity = !opt.Bool("no-token"),
             WindowProvider = WindowProviderFactory.TryCreate(),
-            Token = opt.Value("token")
+            Token = opt.Value("token"),
+            Verbose = opt.Bool("verbose")
         });
 
         using var local = new GrayjayApiClient(host.BaseUrl, host.Token, windowId);
@@ -150,14 +182,22 @@ public static class CliApp
         return 0;
     }
 
-    private static async Task<int> ServeAsync(ParsedOptions opt, TextWriter stdout)
+    private static async Task<int> ServeAsync(ParsedOptions opt, TextWriter stdout, TextWriter stderr)
     {
+        var tokenSecurity = !opt.Bool("no-token");
+
+        // Without the token any client that reaches the port drives the whole API: fine for a
+        // loopback server only this user can reach, not for one bound to every interface.
+        if (!tokenSecurity && opt.Bool("server"))
+            stderr.WriteLine("warning: --no-token with --server exposes the untoken'd API on every interface");
+
         await using var host = await GrayjayHost.StartAsync(new GrayjayHostOptions
         {
             ServerMode = opt.Bool("server"),
-            TokenSecurity = true,
+            TokenSecurity = tokenSecurity,
             WindowProvider = WindowProviderFactory.TryCreate(),
-            Token = opt.Value("token")
+            Token = opt.Value("token"),
+            Verbose = opt.Bool("verbose")
         });
 
         DaemonRegistry.Save(host);
@@ -168,7 +208,9 @@ public static class CliApp
             token = host.Token,
             pid = Environment.ProcessId,
             registry = DaemonRegistry.FilePath,
-            note = "one-shot commands can use --attach; other clients must send the _token header"
+            note = tokenSecurity
+                ? "one-shot commands can use --attach; other clients must send the _token header"
+                : "token security is off: any client that can reach this port can use the API"
         }, opt);
         stdout.Flush();
 
@@ -187,11 +229,11 @@ public static class CliApp
         return 0;
     }
 
-    private static async Task<int> ApiAsync(ParsedOptions opt, List<string> rest, TextWriter stdout)
+    private static async Task<int> ApiAsync(ParsedOptions opt, List<string> rest, TextWriter stdout, TextWriter stderr)
     {
         if (rest.Count == 0)
         {
-            Console.Error.WriteLine("usage: grayjay-cli api [METHOD] <path> [--body <json>]");
+            stderr.WriteLine("usage: grayjay-cli api [METHOD] <path> [--body <json>]");
             return 1;
         }
 
@@ -241,14 +283,14 @@ public static class CliApp
                     return await PluginsAsync(client, sub, rest, opt, stdout, stderr);
 
                 case "settings":
-                    return await SettingsAsync(client, sub, rest, opt, stdout);
+                    return await SettingsAsync(client, sub, rest, opt, stdout, stderr);
 
                 case "search":
                 {
                     var query = string.Join(' ', rest);
                     if (string.IsNullOrWhiteSpace(query))
                     {
-                        stderr.WriteLine("usage: grayjay-cli search <query> [--type video|channel|playlist|post] [--all]");
+                        stderr.WriteLine("usage: grayjay-cli search <query> [--type video|channel|playlist] [--all]");
                         return 1;
                     }
 
@@ -256,7 +298,6 @@ public static class CliApp
                     {
                         "channel" => 60,
                         "playlist" => 4,
-                        "post" => 2,
                         "media" or "video" or null => 1,
                         _ => 1
                     };
@@ -276,7 +317,9 @@ public static class CliApp
                         result = await ResolveLazyAsync(events, result, WaitMs(opt));
                     }
 
-                    if (json)
+                    if (opt.Bool("all"))
+                        Emit(stdout, await CollectAllAsync(client, result, "Search/SearchNextPage"), opt);
+                    else if (json)
                         Emit(stdout, result, opt);
                     else
                         PrintContentList(stdout, "search results", result);
@@ -292,7 +335,9 @@ public static class CliApp
                         result = await ResolveLazyAsync(events, result, WaitMs(opt));
                     }
 
-                    if (json)
+                    if (opt.Bool("all"))
+                        Emit(stdout, await CollectAllAsync(client, result, "Home/HomeNextPage"), opt);
+                    else if (json)
                         Emit(stdout, result, opt);
                     else
                         PrintContentList(stdout, "home", result);
@@ -303,8 +348,22 @@ public static class CliApp
                 {
                     if (rest.Count == 0)
                     {
-                        stderr.WriteLine("usage: grayjay-cli channel <url>");
+                        stderr.WriteLine("usage: grayjay-cli channel <url> [--content] [--all]");
                         return 1;
+                    }
+
+                    // --content is the channel's own pager, and it takes the url itself, so the
+                    // metadata call would be a second round trip for nothing.
+                    if (opt.Bool("content"))
+                    {
+                        var content = await client.GetAsync("Channel/ChannelContentLoad", ("url", rest[0]));
+                        if (opt.Bool("all"))
+                            Emit(stdout, await CollectAllAsync(client, content, "Channel/ChannelContentNextPage"), opt);
+                        else if (json)
+                            Emit(stdout, content, opt);
+                        else
+                            PrintChannelContent(stdout, content);
+                        return 0;
                     }
 
                     var result = await client.GetAsync("Channel/Channel", ("url", rest[0]));
@@ -333,6 +392,24 @@ public static class CliApp
                     return 0;
                 }
 
+                case "post":
+                {
+                    if (rest.Count == 0)
+                    {
+                        stderr.WriteLine("usage: grayjay-cli post <url>");
+                        return 1;
+                    }
+
+                    // PostLoad takes any content url and only keeps posts: a video or a channel
+                    // comes back as "Unsupported content type [...]", which is the honest answer.
+                    var result = await client.GetAsync("Details/PostLoad", ("url", rest[0]));
+                    if (json)
+                        Emit(stdout, result, opt);
+                    else
+                        PrintPost(stdout, result);
+                    return 0;
+                }
+
                 case "play":
                 {
                     if (rest.Count == 0)
@@ -342,10 +419,14 @@ public static class CliApp
                     }
 
                     // SourceAuto resolves sources for the video currently loaded in this
-                    // window state, so the video has to be loaded first.
+                    // window state, so the video has to be loaded first. The url parameter is left
+                    // off on purpose: upstream rejects any url that is not an exact string match
+                    // for the loaded video's canonical Url, and plugins normalise what they are
+                    // given, so echoing the raw input back fails with "Source selection is obsolete"
+                    // even though the video itself loaded fine.
                     var requestId = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     await client.GetAsync("Details/VideoLoad", ("url", rest[0]), ("requestId", requestId.ToString()));
-                    var result = await client.GetAsync("Details/SourceAuto", ("url", rest[0]));
+                    var result = await client.GetAsync("Details/SourceAuto");
 
                     if (json)
                     {
@@ -415,6 +496,9 @@ public static class CliApp
                     return 0;
                 }
 
+                case "download":
+                    return await DownloadAsync(client, rest, opt, json, stdout, stderr);
+
                 case "downloads":
                 {
                     if (sub == "sources" && rest.Count > 1)
@@ -427,8 +511,13 @@ public static class CliApp
                         Emit(stdout, await client.GetAsync("Download/GetDownloaded"), opt);
                         return 0;
                     }
+                    if (sub == "active")
+                    {
+                        Emit(stdout, await client.GetAsync("Download/GetDownloading"), opt);
+                        return 0;
+                    }
 
-                    stderr.WriteLine("usage: grayjay-cli downloads sources <url> | downloads list");
+                    stderr.WriteLine("usage: grayjay-cli downloads sources <url> | downloads list | downloads active");
                     return 1;
                 }
 
@@ -440,7 +529,8 @@ public static class CliApp
                         return 1;
                     }
 
-                    if (WindowProviderFactory.TryCreate() is null)
+                    var windowProvider = WindowProviderFactory.TryCreate();
+                    if (windowProvider is null)
                     {
                         stderr.WriteLine("Plugin login needs the Grayjay.Cli.Login module (Playwright-backed window provider), which is not present in this build.");
                         stderr.WriteLine("Install it (dotnet build src/Grayjay.Cli.Login) and re-run. See docs/ARCHITECTURE.md.");
@@ -448,6 +538,22 @@ public static class CliApp
                     }
 
                     var result = await client.GetAsync("Sources/SourceLogin", ("id", rest[0]));
+
+                    // SourceLogin answers as soon as the browser window is open; the flow itself
+                    // is still running and the captured auth is stored when that window closes.
+                    // Confirm it landed before returning, or a one-shot CLI can exit first and
+                    // silently drop the login.
+                    var budgetMs = int.TryParse(opt.Value("wait"), out var loginWaitMs) && loginWaitMs > 0
+                        ? loginWaitMs
+                        : DefaultLoginWaitMs;
+
+                    if (!await ConfirmLoginAsync(windowProvider, client, rest[0], budgetMs))
+                    {
+                        stderr.WriteLine($"login for {rest[0]} was not completed within {budgetMs} ms - no auth was stored");
+                        Emit(stdout, JsonValue.Create(false), opt);
+                        return 1;
+                    }
+
                     Emit(stdout, result, opt);
                     return 0;
                 }
@@ -571,7 +677,7 @@ public static class CliApp
         }
     }
 
-    private static async Task<int> SettingsAsync(GrayjayApiClient client, string sub, List<string> rest, ParsedOptions opt, TextWriter stdout)
+    private static async Task<int> SettingsAsync(GrayjayApiClient client, string sub, List<string> rest, ParsedOptions opt, TextWriter stdout, TextWriter stderr)
     {
         switch (sub)
         {
@@ -585,7 +691,7 @@ public static class CliApp
                 var value = rest.Count > 2 ? rest[2] : null;
                 if (key is null || value is null)
                 {
-                    Console.Error.WriteLine("usage: grayjay-cli settings set <key> <value>");
+                    stderr.WriteLine("usage: grayjay-cli settings set <key> <value>");
                     return 1;
                 }
 
@@ -604,7 +710,7 @@ public static class CliApp
                 var value = rest.Count > 3 ? rest[3] : null;
                 if (id is null || key is null || value is null)
                 {
-                    Console.Error.WriteLine("usage: grayjay-cli settings source-set <id> <key> <value>");
+                    stderr.WriteLine("usage: grayjay-cli settings source-set <id> <key> <value>");
                     return 1;
                 }
 
@@ -614,7 +720,7 @@ public static class CliApp
             }
 
             default:
-                Console.Error.WriteLine($"unknown settings subcommand: {sub}");
+                stderr.WriteLine($"unknown settings subcommand: {sub}");
                 return 1;
         }
     }
@@ -653,6 +759,93 @@ public static class CliApp
                 stderr.WriteLine($"unknown subscriptions subcommand: {sub}");
                 return 1;
         }
+    }
+
+    // ---------------------------------------------------------------- login
+
+    /// <summary>
+    /// How long the login command waits for the flow to finish by default: enough for a human
+    /// to sign in and solve a captcha. <c>--wait</c> overrides it.
+    /// </summary>
+    private const int DefaultLoginWaitMs = 300000;
+
+    private const int LoginPollMs = 200;
+
+    /// <summary>How long the encrypted auth store is given after the login window closes.</summary>
+    private const int LoginSettleMs = 5000;
+
+    /// <summary>
+    /// Waits for the login to land, and reports whether it did.
+    ///
+    /// Upstream's <c>Sources/SourceLogin</c> returns as soon as the browser window is open: its
+    /// request interceptor closes that window once the plugin's login conditions are met, and
+    /// the encrypted auth is written from the window's close handler. Nothing else signals
+    /// completion, so the CLI waits for the state that produces instead of trusting the
+    /// response - it watches the window (to know when the flow is over) and the plugin's own
+    /// <c>hasLoggedIn</c> flag (to know the auth was stored).
+    /// </summary>
+    private static async Task<bool> ConfirmLoginAsync(
+        Grayjay.ClientServer.IWindowProvider provider,
+        GrayjayApiClient client,
+        string pluginId,
+        int budgetMs)
+    {
+        var login = provider as Grayjay.Cli.Login.PlaywrightWindowProvider;
+        var windowClosed = login?.WaitForLoginWindowAsync();
+        var deadline = DateTime.UtcNow.AddMilliseconds(budgetMs);
+
+        var loggedIn = await HasAuthAsync(client, pluginId);
+        while (!loggedIn)
+        {
+            if (windowClosed is { IsCompleted: true } || DateTime.UtcNow >= deadline)
+                break;
+
+            await Task.Delay(LoginPollMs);
+            loggedIn = await HasAuthAsync(client, pluginId);
+        }
+
+        if (!loggedIn && windowClosed is { IsCompleted: false })
+        {
+            // The flow finished without anything closing the window (upstream only closes it
+            // from an intercepted request, and the last one may already have been seen), so
+            // close it the way it expects: that is what stores the captured auth.
+            await login!.CloseLoginWindowAsync();
+        }
+
+        var settleEnd = DateTime.UtcNow.AddMilliseconds(Math.Min(LoginSettleMs, budgetMs));
+        while (!loggedIn && DateTime.UtcNow < settleEnd)
+        {
+            await Task.Delay(LoginPollMs);
+            loggedIn = await HasAuthAsync(client, pluginId);
+        }
+
+        if (loggedIn)
+        {
+            // hasLoggedIn flips in memory a moment before the encrypted store write finishes;
+            // give that write the time a separate process needs it to have had.
+            await Task.Delay(LoginPollMs);
+        }
+
+        return loggedIn;
+    }
+
+    /// <summary>
+    /// Upstream's own answer to "is this plugin logged in": <c>PluginDescriptor.HasLoggedIn</c>
+    /// is derived from the encrypted auth it stored, so this verifies the outcome of the flow
+    /// rather than assuming it worked.
+    /// </summary>
+    private static async Task<bool> HasAuthAsync(GrayjayApiClient client, string pluginId)
+    {
+        var states = await client.GetAsync("Sources/SourceStates");
+        foreach (var entry in states.Items())
+        {
+            if (entry?.Prop("config")?.Str("id") != pluginId)
+                continue;
+
+            return entry.Bool("hasLoggedIn") ?? false;
+        }
+
+        return false;
     }
 
     // ---------------------------------------------------------------- lazy pagers
@@ -806,6 +999,353 @@ public static class CliApp
         writer.WriteLine($"  subscribers: {node.Str("subscribers") ?? node.Str("subscriberCount") ?? "?"}  videos: {node.Str("videoCount") ?? "?"}");
     }
 
+    private static void PrintChannelContent(TextWriter writer, JsonNode? node)
+    {
+        var items = node.Items();
+        writer.WriteLine($"channel content: {items.Count} item(s) (has more: {node.HasMore()})");
+
+        if (node.Str("exception") is { Length: > 0 } pagerError)
+            writer.WriteLine($"  exception: {pagerError}");
+
+        foreach (var item in items)
+        {
+            if (item is null)
+                continue;
+
+            var name = item.Str("name");
+            if (name is null)
+            {
+                // Lazy row that never resolved (plugin still working, or it errored).
+                var plugin = item.Prop("id")?.Str("pluginID") ?? "?";
+                var error = item.Str("error");
+                writer.WriteLine(error is { Length: > 0 } ? $"- (unresolved - {plugin}: {error})" : $"- (unresolved - {plugin})");
+                continue;
+            }
+
+            // A channel feed mixes videos and posts, so a row says which it is.
+            writer.WriteLine($"- [{ContentKind(item)}] {name}");
+            if (item.Str("url") is { Length: > 0 } url)
+                writer.WriteLine($"    {url}");
+        }
+    }
+
+    /// <summary>
+    /// What kind of row a channel-content entry is. Plugins report it as <c>contentType</c>
+    /// (1 = video, 2 = post); when a plugin leaves that out, the post-only body fields and the
+    /// video-only ones decide instead.
+    /// </summary>
+    private static string ContentKind(JsonNode? item)
+    {
+        if (item is null)
+            return "item";
+
+        if (item.Bool("isLive") == true)
+            return "live";
+
+        switch (item.Num("contentType") ?? item.Num("ContentType"))
+        {
+            case 2: return "post";
+            case 1: return "video";
+        }
+
+        if (item.Prop("textType") is not null || item.Prop("content") is not null)
+            return "post";
+        if (item.Prop("duration") is not null)
+            return "video";
+
+        return "item";
+    }
+
+    /// <summary>
+    /// A post in text mode: metadata, then the body as text. Post bodies are html and a terminal
+    /// is not a browser, so the tags come off; <c>--json</c> still carries the exact payload.
+    /// </summary>
+    private static void PrintPost(TextWriter writer, JsonNode? node)
+    {
+        var post = node.Prop("post") ?? node.Prop("Post") ?? node;
+        var name = post.Str("name") ?? post.Str("Name") ?? "(untitled post)";
+        var author = post.Prop("author")?.Str("name") ?? "";
+        writer.WriteLine(name);
+        if (!string.IsNullOrEmpty(author)) writer.WriteLine($"  by {author}");
+        if (PostDate(post) is { Length: > 0 } date) writer.WriteLine($"  {date}");
+
+        if (post.Str("content") is { Length: > 0 } body)
+        {
+            var text = HtmlToText(body);
+            if (text.Length > 0)
+                writer.WriteLine($"  {text[..Math.Min(text.Length, 2000)]}");
+        }
+
+        if ((post.Prop("images") ?? post.Prop("Images")) is JsonArray images && images.Count > 0)
+            writer.WriteLine($"  images: {images.Count}");
+    }
+
+    /// <summary>Plugins report a post's date as a unix timestamp or as text; print either.</summary>
+    private static string? PostDate(JsonNode? post)
+        => post.Num("dateTime") is { } seconds
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+            : post.Str("dateTime");
+
+    private static string HtmlToText(string html)
+    {
+        var text = Regex.Replace(html, @"<br\s*/?>|</p>", "\n", RegexOptions.IgnoreCase);
+        text = Regex.Replace(text, @"<[^>]+>", string.Empty);
+        text = System.Net.WebUtility.HtmlDecode(text);
+        text = Regex.Replace(text, @"[ \t]+", " ");
+        text = Regex.Replace(text, @"\n{3,}", "\n\n");
+        return text.Trim();
+    }
+
+    /// <summary>
+    /// Starts a video download through upstream's download controller. The transfer runs inside the
+    /// host process, so the default is to stay alive until it finishes; <c>--detach</c> (or
+    /// <c>--wait 0</c>) returns as soon as the download is queued, which is what a running
+    /// <c>serve</c> daemon needs.
+    /// </summary>
+    private static async Task<int> DownloadAsync(GrayjayApiClient client, List<string> rest, ParsedOptions opt, bool json, TextWriter stdout, TextWriter stderr)
+    {
+        if (rest.Count == 0)
+        {
+            WriteDownloadUsage(stderr);
+            return 1;
+        }
+
+        var valid = TryIndex(opt, "video", out var videoOpt);
+        valid &= TryIndex(opt, "audio", out var audioOpt);
+        valid &= TryIndex(opt, "subtitle", out var subtitleOpt);
+        valid &= TryIndex(opt, "manifest", out var manifestOpt);
+        if (!valid)
+        {
+            WriteDownloadUsage(stderr);
+            return 1;
+        }
+
+        // LoadDownloadSources fills the controller's single loaded-sources slot and returns the id
+        // that Download then requires; the two calls have to share one host process.
+        var sources = await client.GetAsync("Download/LoadDownloadSources", ("url", rest[0]));
+        var id = sources.Str("ID");
+        if (string.IsNullOrEmpty(id))
+        {
+            stderr.WriteLine("upstream returned no download id for " + rest[0]);
+            return 3;
+        }
+
+        var videoIndex = videoOpt ?? 0;
+        var audioIndex = audioOpt ?? (sources.Items("AudioSources").Count > 0 ? 0 : -1);
+        var subtitleIndex = subtitleOpt ?? -1;
+
+        // A manifest source is downloaded by variant, and upstream rejects a negative index when
+        // the chosen source is one.
+        var manifestIndex = -1;
+        if (sources.Prop("ManifestSources") is JsonObject manifests
+            && manifests.TryGetPropertyValue(videoIndex.ToString(), out var variants)
+            && variants is JsonArray { Count: > 0 })
+        {
+            manifestIndex = manifestOpt ?? 0;
+        }
+
+        JsonNode? started;
+        try
+        {
+            started = await client.GetAsync("Download/Download",
+                ("id", id),
+                ("videoIndex", videoIndex.ToString()),
+                ("audioIndex", audioIndex.ToString()),
+                ("subtitleIndex", subtitleIndex.ToString()),
+                ("manifestIndex", manifestIndex.ToString()));
+        }
+        catch (GrayjayApiException ex) when (ex.StatusCode == 400
+            && ex.ResponseBody.Contains("Already downloaded", StringComparison.OrdinalIgnoreCase))
+        {
+            // Upstream refuses a second start while the same video is already in the in-progress
+            // list, which is the state the caller was asking for, so report it instead of failing.
+            if (json)
+                Emit(stdout, await client.GetAsync("Download/GetDownloading"), opt);
+            else
+                stdout.WriteLine(rest[0] + ": already downloading");
+            return 0;
+        }
+
+        var startedVideo = started.Prop("Video");
+        var name = startedVideo?.Str("Name") ?? started.Str("Name") ?? rest[0];
+        // Identity is the plugin id plus the value: a download for the same value under another
+        // plugin is a different video, and a stale entry from one must not be read as this one.
+        var pluginId = startedVideo?.Prop("ID")?.Str("PluginID");
+        var videoKey = startedVideo?.Prop("ID")?.Str("Value");
+
+        var waitMs = int.TryParse(opt.Value("wait"), out var requestedWait) ? Math.Max(0, requestedWait) : 600_000;
+        if (opt.Bool("detach") || waitMs == 0)
+        {
+            if (json)
+            {
+                Emit(stdout, started, opt);
+                return 0;
+            }
+
+            stdout.WriteLine(name + ": queued");
+            stdout.WriteLine($"  video index {videoIndex}, audio index {audioIndex}, subtitle index {subtitleIndex}");
+            stdout.WriteLine("  the transfer runs in the host process, so keep a `serve` daemon running");
+            return 0;
+        }
+
+        var deadline = DateTimeOffset.UtcNow.AddMilliseconds(waitMs);
+        var lastLine = string.Empty;
+        string? lastError = null;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var active = FindDownload(await client.GetAsync("Download/GetDownloading"), pluginId, videoKey, name);
+            if (active is null)
+                break;
+
+            lastError = active.Str("Error") ?? lastError;
+            var ratio = Ratio(active, "Progress");
+            var percent = ratio is null ? null : (double?)Math.Round(ratio.Value <= 1.0 ? ratio.Value * 100 : ratio.Value);
+            var line = $"{name}: {(percent is null ? string.Empty : percent.Value.ToString("0") + "%, ")}{DownloadStateName(active)}";
+            if (line != lastLine)
+            {
+                // --json promises machine-readable stdout, so progress only goes out in text mode.
+                if (!json)
+                    stdout.WriteLine(line);
+                lastLine = line;
+            }
+
+            await Task.Delay(500);
+        }
+
+        // Upstream moves the entry through VALIDATING and FINALIZING after it leaves the in-progress
+        // list, so the finished entry can appear a moment later. Once upstream has reported an error
+        // there is nothing left to wait for, so the grace period shrinks to a check.
+        var grace = lastError is null ? 20 : 2;
+        JsonNode? finished = null;
+        for (var attempt = 0; attempt < grace && finished is null; attempt++)
+        {
+            finished = FindDownload(await client.GetAsync("Download/GetDownloaded"), pluginId, videoKey, name);
+            if (finished is null)
+                await Task.Delay(500);
+        }
+
+        if (finished is not null)
+        {
+            if (json)
+            {
+                Emit(stdout, finished, opt);
+                return 0;
+            }
+
+            stdout.WriteLine(name + ": downloaded");
+            // Adaptive sources arrive as separate tracks, so report every file that landed rather
+            // than only the video and leave the audio unmentioned.
+            foreach (var key in new[] { "VideoSources", "AudioSources", "SubtitleSources" })
+            {
+                foreach (var source in finished.Items(key))
+                {
+                    var path = source.Str("FilePath");
+                    if (!string.IsNullOrEmpty(path))
+                        stdout.WriteLine("  " + path);
+                }
+            }
+            return 0;
+        }
+
+        if (!string.IsNullOrEmpty(lastError))
+            stderr.WriteLine(lastError);
+        stderr.WriteLine(name + ": download did not complete");
+        return 3;
+    }
+
+    private static void WriteDownloadUsage(TextWriter stderr)
+        => stderr.WriteLine("usage: grayjay-cli download <url> [--video N] [--audio N] [--subtitle N] [--manifest N] [--detach] [--wait <ms>]");
+
+    /// <summary>Reads an optional numeric option; false means it was present but not a number.</summary>
+    private static bool TryIndex(ParsedOptions opt, string name, out int? value)
+    {
+        value = null;
+        var raw = opt.Value(name);
+        if (raw is null)
+            return true;
+        if (!int.TryParse(raw, out var parsed))
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    /// <summary>
+    /// Finds a download by the video's platform id, or by name when that is all the entry carries.
+    /// The plugin id is part of the identity: two plugins can report the same value for different
+    /// videos, and upstream compares the whole platform id itself.
+    /// </summary>
+    private static JsonNode? FindDownload(JsonNode? list, string? pluginId, string? videoKey, string? name)
+    {
+        if (list is not JsonArray array)
+            return null;
+
+        if (!string.IsNullOrEmpty(videoKey))
+        {
+            foreach (var entry in array)
+            {
+                var id = Identity(entry).Prop("ID");
+                if (id?.Str("Value") != videoKey)
+                    continue;
+                if (!string.IsNullOrEmpty(pluginId) && id.Str("PluginID") is { Length: > 0 } entryPlugin && entryPlugin != pluginId)
+                    continue;
+                return entry;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(name))
+        {
+            foreach (var entry in array)
+            {
+                if (Identity(entry).Str("Name") == name)
+                    return entry;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The part of an entry that carries the video's identity. GetDownloading nests it under
+    /// <c>Video</c>, while GetDownloaded puts the same fields at the top level and gives the entry
+    /// its own <c>Video</c> that only holds sources and has no id at all.
+    /// </summary>
+    private static JsonNode? Identity(JsonNode? entry)
+        => entry?.Prop("Video")?.Prop("ID") is not null ? entry.Prop("Video") : entry;
+
+    /// <summary>
+    /// Upstream serializes <c>DownloadState</c> as a number over HTTP (QUEUE is 1 through ERROR is
+    /// 7), which is not readable on its own; a string state is passed through unchanged.
+    /// </summary>
+    private static string DownloadStateName(JsonNode? entry)
+    {
+        var raw = entry.Str("State");
+        return raw switch
+        {
+            "1" => "QUEUED",
+            "2" => "PREPARING",
+            "3" => "DOWNLOADING",
+            "4" => "VALIDATING",
+            "5" => "FINALIZING",
+            "6" => "COMPLETED",
+            "7" => "ERROR",
+            null or "" => "?",
+            _ => raw
+        };
+    }
+
+    /// <summary>Progress arrives as 0..1, but tolerate a percentage.</summary>
+    private static double? Ratio(JsonNode? node, string name)
+    {
+        if (node.Prop(name) is not JsonValue value)
+            return null;
+        if (value.TryGetValue<double>(out var ratio))
+            return ratio;
+        if (value.TryGetValue<long>(out var whole))
+            return whole;
+        return null;
+    }
+
     private static void PrintVideo(TextWriter writer, JsonNode? node)
     {
         var video = node.Prop("video") ?? node.Prop("Video") ?? node;
@@ -849,57 +1389,159 @@ public static class CliApp
 
     // ---------------------------------------------------------------- usage
 
+    /// <summary>One command as it appears in the list: the name to look it up by, the form, and what it does.</summary>
+    private sealed record UsageCommand(string Name, string Form, string? Description);
+
+    /// <summary>A run of related commands, with any notes that belong to all of them.</summary>
+    private sealed record UsageGroup(UsageCommand[] Commands, string[] Notes);
+
+    /// <summary>
+    /// The one place commands and their parameters are written down. Both the full list and
+    /// <c>help &lt;command&gt;</c> render from this, so the two cannot drift apart.
+    /// </summary>
+    private static readonly UsageGroup[] UsageGroups =
+    [
+        new UsageGroup(
+            [
+                new UsageCommand("help", "help [command]", "Show this list, or one command's parameters"),
+                new UsageCommand("version", "version", "Show CLI and upstream version, data directory"),
+                new UsageCommand("doctor", "doctor", "Check environment and boot the headless engine once"),
+                new UsageCommand("serve", "serve", "Keep a headless server running and print its url/token"),
+                new UsageCommand("api", "api [METHOD] <path> [--body]", "Call any Grayjay REST endpoint directly"),
+            ],
+            []),
+        new UsageGroup(
+            [
+                new UsageCommand("plugins", "plugins [list]", "List installed plugins"),
+                new UsageCommand("plugins", "plugins details|enable|disable|delete <id>", null),
+                new UsageCommand("plugins", "plugins install <url>", "Install a plugin from a plugin-config url"),
+                new UsageCommand("plugins", "plugins official", "List official plugins"),
+                new UsageCommand("plugins", "plugins install-official <id>", "Install + enable official plugin(s) by id"),
+            ],
+            []),
+        new UsageGroup(
+            [
+                new UsageCommand("login", "login <id>", "Sign in to a plugin (opens a browser; see below)"),
+                new UsageCommand("logout", "logout <id>", "Forget a plugin's stored auth"),
+            ],
+            [
+                "  Login opens a real browser window (Playwright/Chromium) so you can sign in by hand,",
+                "  including captchas. It waits until the plugin reports a stored login (default: 5 min,",
+                "  bounded by --wait), so a script never exits before the auth is persisted. Environment:",
+                "    GRAYJAY_CLI_BROWSER_HEADLESS=1   run the browser without a display",
+                "    GRAYJAY_CLI_BROWSER=<path>       use a specific Chromium/Chrome binary",
+                "    GRAYJAY_CLI_NO_WINDOWS=1         disable the provider (login/captcha then fail)",
+            ]),
+        new UsageGroup(
+            [
+                new UsageCommand("settings", "settings get | set <key> <value>", null),
+                new UsageCommand("settings", "settings source-get <id> | source-set <id> <key> <value>", null),
+            ],
+            []),
+        new UsageGroup(
+            [
+                new UsageCommand("search", "search <query> [--type video|channel|playlist] [--all]", null),
+                new UsageCommand("home", "home [--page-size N] [--all]", null),
+                new UsageCommand("channel", "channel <url> [--content]", "Channel metadata, or its videos and posts with --content"),
+                new UsageCommand("video", "video <url>", "Load video details"),
+                new UsageCommand("post", "post <url>", "Load post details"),
+                new UsageCommand("play", "play <url>", "Resolve a playable source (SourceAuto)"),
+                new UsageCommand("comments", "comments <url> [--all]", null),
+                new UsageCommand("subscriptions", "subscriptions [list] | subscribe <url> | unsubscribe <url> | latest [--all]", null),
+                new UsageCommand("history", "history [--all]", null),
+                new UsageCommand("playlists", "playlists [list] | get <id>", null),
+                new UsageCommand("download", "download <url> [--video N] [--audio N] [--subtitle N] [--manifest N] [--detach] [--wait <ms>]", null),
+                new UsageCommand("downloads", "downloads sources <url> | downloads list | downloads active", null),
+            ],
+            []),
+    ];
+
+    private const string GlobalOptionsBlock = """
+        Global options
+          --json                         Emit raw JSON (default for most commands is JSON)
+          --compact                      Single-line JSON
+          --attach                       Reuse a running `serve` daemon
+          --base-url <url> --token <t>   Target an existing server instead of booting one
+          --server                       Bind all interfaces (port 11338) instead of loopback
+          --no-token                     Drop the _token requirement. For clients that cannot send
+                                         headers, such as an external player opening a playback url.
+                                         Loopback only - it makes the whole API anyone-callable
+          --window-id <id>               Window state id (default: cli)
+          --wait <ms>                    How long to wait for lazy search/home rows (default: 20000),
+                                         for a login to complete (default: 300000), and for a download
+                                         to finish (default: 600000)
+          --no-enable                    With plugins install/install-official: install without enabling
+          --verbose                      Show everything the engine logs, not only its warnings and
+                                         errors (off by default)
+        """;
+
+    /// <summary>A command line as it appears in the list, with the description in its column.</summary>
+    private static string RenderCommand(UsageCommand command)
+        => command.Description is null
+            ? "  " + command.Form
+            : "  " + command.Form.PadRight(31) + command.Description;
+
     private static void PrintUsage(TextWriter writer)
     {
-        writer.WriteLine($"""
-grayjay-cli {CliVersion} - headless Grayjay client (plugins, login, search, video, comments, downloads)
+        writer.WriteLine($"grayjay-cli {CliVersion} - headless Grayjay client (plugins, login, search, video, posts, comments, downloads)");
+        writer.WriteLine();
+        writer.WriteLine("Usage: grayjay-cli <command> [options]");
+        writer.WriteLine();
+        writer.WriteLine("Commands");
 
-Usage: grayjay-cli <command> [options]
+        for (var i = 0; i < UsageGroups.Length; i++)
+        {
+            if (i > 0)
+                writer.WriteLine();
 
-Commands
-  version                        Show CLI and upstream version, data directory
-  doctor                         Check environment and boot the headless engine once
-  serve                          Keep a headless server running and print its url/token
-  api [METHOD] <path> [--body]   Call any Grayjay REST endpoint directly
+            foreach (var command in UsageGroups[i].Commands)
+                writer.WriteLine(RenderCommand(command));
 
-  plugins [list]                 List installed plugins
-  plugins details|enable|disable|delete <id>
-  plugins install <url>          Install a plugin from a plugin-config url
-  plugins official               List official plugins
-  plugins install-official <id>  Install + enable official plugin(s) by id
+            if (UsageGroups[i].Notes.Length > 0)
+            {
+                writer.WriteLine();
+                foreach (var note in UsageGroups[i].Notes)
+                    writer.WriteLine(note);
+            }
+        }
 
-  login <id> / logout <id>       Plugin login/logout (opens a browser; see below)
-  logout <id>                    Forget a plugin's stored auth
+        writer.WriteLine();
+        writer.WriteLine(GlobalOptionsBlock);
+        writer.WriteLine();
+        writer.WriteLine("Paths and data live in the shared Grayjay profile (see `version`).");
+    }
 
-  Login opens a real browser window (Playwright/Chromium) so you can sign in by hand,
-  including captchas. Environment:
-    GRAYJAY_CLI_BROWSER_HEADLESS=1   run the browser without a display
-    GRAYJAY_CLI_BROWSER=<path>       use a specific Chromium/Chrome binary
-    GRAYJAY_CLI_NO_WINDOWS=1         disable the provider (login/captcha then fail)
+    /// <summary>
+    /// Prints one command's parameters, and its notes when it has any. Returns false when the
+    /// name is not a command, so the caller can report the typo rather than print something
+    /// unrelated.
+    /// </summary>
+    private static bool PrintCommandUsage(TextWriter writer, string command)
+    {
+        var matches = UsageGroups
+            .SelectMany(group => group.Commands.Select(entry => (Group: group, Command: entry)))
+            .Where(match => match.Command.Name.Equals(command, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
-  settings get | set <key> <value>
-  settings source-get <id> | source-set <id> <key> <value>
+        if (matches.Count == 0)
+            return false;
 
-  search <query> [--type video|channel|playlist|post] [--all]
-  home [--page-size N] [--all]  channel <url>
-  video <url>                    Load video details
-  play <url>                     Resolve a playable source (SourceAuto)
-  comments <url> [--all]
-  subscriptions [list] | subscribe <url> | unsubscribe <url> | latest [--all]
-  history [--all]
-  playlists [list] | get <id>
-  downloads sources <url> | downloads list
+        foreach (var match in matches)
+        {
+            writer.WriteLine($"grayjay-cli {match.Command.Form}");
+            if (match.Command.Description is not null)
+                writer.WriteLine("  " + match.Command.Description);
+        }
 
-Global options
-  --json                         Emit raw JSON (default for most commands is JSON)
-  --compact                      Single-line JSON
-  --attach                       Reuse a running `serve` daemon
-  --base-url <url> --token <t>   Target an existing server instead of booting one
-  --server                       Bind all interfaces (port 11338) instead of loopback
-  --window-id <id>               Window state id (default: cli)
-  --wait <ms>                    How long to wait for lazy search/home rows (default: 20000)
+        if (matches[0].Group.Notes.Length > 0)
+        {
+            writer.WriteLine();
+            foreach (var note in matches[0].Group.Notes)
+                writer.WriteLine(note);
+        }
 
-Paths and data live in the shared Grayjay profile (see `version`).
-""");
+        writer.WriteLine();
+        writer.WriteLine("Global options apply here too; `grayjay-cli help` lists them.");
+        return true;
     }
 }

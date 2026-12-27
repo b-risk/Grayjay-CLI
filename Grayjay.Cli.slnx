@@ -22,4 +22,7 @@
     <Project Path="src/Grayjay.Cli.Login/Grayjay.Cli.Login.csproj" />
     <Project Path="src/Grayjay.Cli/Grayjay.Cli.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Grayjay.Cli.Tests/Grayjay.Cli.Tests.csproj" />
+  </Folder>
 </Solution>

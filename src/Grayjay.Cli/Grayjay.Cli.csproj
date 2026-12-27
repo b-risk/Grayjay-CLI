@@ -24,6 +24,22 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!--
+      Upstream serves its own web UI out of wwwroot and refuses to start the server without it:
+      GrayjayServer looks the folder up next to the executable and throws "Failed to find wwwroot."
+      when it is not there. Its project is a Web SDK project and marks the folder with
+      CopyToPublishDirectory, but the SDK only carries CopyToOutputDirectory items across project
+      references, so wwwroot lands in bin/ and in no publish at all. A published CLI could
+      therefore boot far enough to start the server and then stop. Declared here, on the project
+      that publishes, which is where the publish item gathering actually looks.
+    -->
+    <Content Include="$(MSBuildThisFileDirectory)..\..\grayjay\Grayjay.ClientServer\wwwroot\**"
+             Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Grayjay.Cli.Client\Grayjay.Cli.Client.csproj" />
     <ProjectReference Include="..\Grayjay.Cli.Host\Grayjay.Cli.Host.csproj" />
     <!--
@@ -32,6 +48,14 @@
       `grayjay-cli login <id>` works out of the box.
     -->
     <ProjectReference Include="..\Grayjay.Cli.Login\Grayjay.Cli.Login.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      The test project exercises internal helpers directly (option parsing, the daemon
+      registry, the window-provider factory, ...) in addition to the public command surface.
+    -->
+    <InternalsVisibleTo Include="Grayjay.Cli.Tests" />
   </ItemGroup>
 
 </Project>

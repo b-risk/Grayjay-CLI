@@ -58,7 +58,11 @@ public sealed class GrayjayApiClient : IDisposable
 
         _ownsHttp = http is null;
         _http = http ?? new HttpClient();
-        _http.Timeout = TimeSpan.FromMinutes(10);
+
+        // Only configure a client we created: touching HttpClient.Timeout after the caller
+        // has already used theirs throws InvalidOperationException.
+        if (_ownsHttp)
+            _http.Timeout = TimeSpan.FromMinutes(10);
     }
 
     private HttpRequestMessage BuildRequest(

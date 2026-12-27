@@ -40,7 +40,7 @@ internal static class DaemonRegistry
                 return null;
 
             var info = JsonSerializer.Deserialize<DaemonInfo>(File.ReadAllText(FilePath));
-            if (info is null || string.IsNullOrWhiteSpace(info.Url))
+            if (info is null || string.IsNullOrWhiteSpace(info.Url) || info.Pid <= 0)
                 return null;
 
             // Drop stale entries (process gone).

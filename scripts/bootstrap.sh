@@ -10,32 +10,44 @@ GRAYJAY_DIR="$ROOT/grayjay"
 GRAYJAY_REPO="${GRAYJAY_REPO:-https://gitlab.futo.org/videostreaming/Grayjay.Desktop.git}"
 GRAYJAY_REF="${GRAYJAY_REF:-e13f4fe05ab57cfbb321b2c2787f6c0532dbe3b2}"
 
-# --- Make git-lfs failures non-fatal -----------------------------------------
-# We only need managed (C#/JS) sources for a headless build, plus a few LFS-tracked
-# binaries which scripts/native-deps.sh fetches explicitly at the end of this script.
-# A PATH shim makes any git-lfs filter invocation a no-op so checkouts never fail.
-SHIM_DIR="$ROOT/.tools"
-if ! command -v git-lfs >/dev/null 2>&1; then
-  mkdir -p "$SHIM_DIR"
-  printf '#!/bin/sh\nexit 0\n' > "$SHIM_DIR/git-lfs"
-  chmod +x "$SHIM_DIR/git-lfs"
-  export PATH="$SHIM_DIR:$PATH"
-  echo "[bootstrap] git-lfs not installed; using no-op shim at $SHIM_DIR/git-lfs"
+# --- Keep Git LFS out of the checkout -----------------------------------------
+# Upstream tracks its native binaries in Git LFS, but a headless build does not need LFS to
+# succeed: scripts/native-deps.sh fetches the two or three binaries that are actually used
+# straight from the repository's LFS endpoint, and verifies them by sha256 afterwards.
+#
+# LFS still breaks the checkout on a machine where it is configured but not installed, which is
+# what a fresh machine looks like once an earlier `git lfs install` has written filter entries
+# into ~/.gitconfig: git runs `git-lfs filter-process`, the binary is not there, and the checkout
+# stops partway through. That is worse than it sounds, because the abort happens before the
+# submodules are initialised, so the build then fails on types that live in them.
+#
+# Clearing the filter commands below keeps every machine on the same path: the checkout leaves
+# 130-byte pointer files and scripts/native-deps.sh materialises the real bytes afterwards.
+LFS_OFF=(
+  -c filter.lfs.process=
+  -c filter.lfs.smudge=
+  -c filter.lfs.clean=
+  -c filter.lfs.required=false
+)
+if command -v git-lfs >/dev/null 2>&1; then
+  echo "[bootstrap] git-lfs found; native binaries still come from scripts/native-deps.sh"
+else
+  echo "[bootstrap] git-lfs not installed; checkout leaves pointer files for scripts/native-deps.sh"
 fi
 
 if [ -d "$GRAYJAY_DIR/.git" ]; then
   echo "[bootstrap] grayjay/ already present - fetching pinned ref"
-  git -C "$GRAYJAY_DIR" fetch --tags origin || true
+  git "${LFS_OFF[@]}" -C "$GRAYJAY_DIR" fetch --tags origin || true
 else
   echo "[bootstrap] cloning $GRAYJAY_REPO -> grayjay/"
-  git clone "$GRAYJAY_REPO" "$GRAYJAY_DIR"
+  git "${LFS_OFF[@]}" clone "$GRAYJAY_REPO" "$GRAYJAY_DIR"
 fi
 
 echo "[bootstrap] checking out $GRAYJAY_REF"
-git -C "$GRAYJAY_DIR" checkout "$GRAYJAY_REF"
+git "${LFS_OFF[@]}" -C "$GRAYJAY_DIR" checkout "$GRAYJAY_REF"
 
 echo "[bootstrap] initialising nested submodules (Grayjay.Engine, SyncServer, FUTO.MDNS, JustCef)"
-git -C "$GRAYJAY_DIR" submodule update --init --recursive
+git "${LFS_OFF[@]}" -C "$GRAYJAY_DIR" submodule update --init --recursive
 
 # --- Materialise the LFS-tracked native deps ---------------------------------
 # Without this, deps/<rid>/ffmpeg, libcurlshim.so and libcurl-impersonate.so stay as

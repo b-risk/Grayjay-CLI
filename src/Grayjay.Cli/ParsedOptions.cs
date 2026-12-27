@@ -66,6 +66,7 @@ internal sealed class ParsedOptions
     /// <summary>Options that consume the following token; everything else is a boolean flag.</summary>
     private static readonly HashSet<string> ValueOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "window-id", "base-url", "token", "body", "type", "page-size", "id", "url", "wait"
+        "window-id", "base-url", "token", "body", "type", "page-size", "id", "url", "wait",
+        "video", "audio", "subtitle", "manifest"
     };
 }
