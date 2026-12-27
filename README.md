@@ -1,3 +1,7 @@
+> [!NOTE]
+> This project was completely AI generated, I do not intend really on maintaining this unless there is demand, and therefore I do not recommend using the project. That being said, as far as I can tell it (mostly) works and is useful for debugging plugins without access to a phone. If FUTO would like me to remove this repo I will also comply, however it uses no Grayjay code at all.
+
+
 # grayjay-cli
 
 A headless CLI for [Grayjay](https://grayjay.app): load plugins, sign in to them, and drive
